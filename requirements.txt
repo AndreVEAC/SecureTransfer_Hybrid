@@ -1,0 +1,6 @@
+# Dependencias externas para SecureTransfer_Hybrid
+# Nota: hashlib (SHA-384, SHA-512, BLAKE2), socket, secrets, json y subprocess
+# forman parte de la biblioteca estándar de Python 3.
+
+# Criptografía simétrica (Camellia) y asimétrica (RSA con OAEP)
+cryptography>=44.0.0
