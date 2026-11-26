@@ -8,6 +8,7 @@ Implementa:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import platform
 import re
@@ -20,6 +21,7 @@ from typing import Any
 
 DEFAULT_PORT = 5050
 HEADER_STRUCT = struct.Struct("!Q")
+MAX_PAQUETE = 500 * 1024 * 1024  # 500 MB
 MAC_REGEX = re.compile(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}")
 
 
@@ -47,8 +49,24 @@ def _normalizar_mac(mac: str) -> str:
     return mac.replace("-", ":").upper()
 
 
+def _buscar_mac_en_salida(salida: str, ip: str) -> str | None:
+    """Busca la MAC de `ip` comparando la primera columna exacta."""
+    for linea in salida.splitlines():
+        columnas = linea.split()
+        if columnas and columnas[0] == ip:
+            match = MAC_REGEX.search(linea)
+            if match:
+                return _normalizar_mac(match.group(0))
+    return None
+
+
 def _hacer_ping(ip: str) -> None:
     """Envía un ping rápido para poblar la caché ARP del sistema operativo."""
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+
     sistema = platform.system().lower()
     if sistema == "windows":
         cmd = ["ping", "-n", "1", "-w", "500", ip]
@@ -76,6 +94,11 @@ def obtener_mac_remota(ip: str) -> str | None:
     if ip in ("127.0.0.1", "localhost", "::1"):
         return obtener_mac_local()
 
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+
     _hacer_ping(ip)
     sistema = platform.system().lower()
 
@@ -87,11 +110,9 @@ def obtener_mac_remota(ip: str) -> str | None:
                 stderr=subprocess.DEVNULL,
                 timeout=3,
             )
-            for linea in salida.splitlines():
-                if ip in linea:
-                    match = MAC_REGEX.search(linea)
-                    if match:
-                        return _normalizar_mac(match.group(0))
+            mac = _buscar_mac_en_salida(salida, ip)
+            if mac:
+                return mac
         except (OSError, subprocess.SubprocessError):
             pass
     else:
@@ -103,11 +124,9 @@ def obtener_mac_remota(ip: str) -> str | None:
                     stderr=subprocess.DEVNULL,
                     timeout=3,
                 )
-                for linea in salida.splitlines():
-                    if ip in linea:
-                        match = MAC_REGEX.search(linea)
-                        if match:
-                            return _normalizar_mac(match.group(0))
+                mac = _buscar_mac_en_salida(salida, ip)
+                if mac:
+                    return mac
             except (OSError, subprocess.SubprocessError):
                 continue
 
@@ -150,6 +169,8 @@ def recibir_paquete(sock: socket.socket) -> bytes:
     """Recibe un bloque de bytes precedido por su longitud de 8 bytes."""
     cabecera = _recv_exacto(sock, HEADER_STRUCT.size)
     (longitud,) = HEADER_STRUCT.unpack(cabecera)
+    if longitud > MAX_PAQUETE:
+        raise ConnectionError("Paquete demasiado grande.")
     return _recv_exacto(sock, longitud)
 
 

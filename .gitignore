@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# SecureTransfer_Hybrid (llaves, archivos recibidos y entorno virtual)
+*.pem
+*.key
+recibidos/
+.venv/

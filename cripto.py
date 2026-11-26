@@ -16,13 +16,23 @@ from pathlib import Path
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers import Cipher, modes
+
+try:
+    from cryptography.hazmat.decrepit.ciphers.algorithms import Camellia
+except ImportError:  # versiones antiguas de cryptography
+    from cryptography.hazmat.primitives.ciphers.algorithms import Camellia
+
 from cryptography.hazmat.primitives.padding import PKCS7
 
 
 CAMELLIA_KEY_SIZE = 32  # 256 bits
 CAMELLIA_BLOCK_SIZE_BITS = 128  # Camellia usa bloques de 128 bits (16 bytes)
 CAMELLIA_IV_SIZE = 16
+
+
+class DescifradoError(Exception):
+    """Fallo de descifrado (sin detalles internos a propósito)."""
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +77,7 @@ def cifrar_camellia(datos: bytes, password: bytes) -> bytes:
     padder = PKCS7(CAMELLIA_BLOCK_SIZE_BITS).padder()
     datos_padded = padder.update(datos) + padder.finalize()
 
-    cipher = Cipher(algorithms.Camellia(password), modes.CBC(iv))
+    cipher = Cipher(Camellia(password), modes.CBC(iv))
     encryptor = cipher.encryptor()
     cifrado = encryptor.update(datos_padded) + encryptor.finalize()
     return iv + cifrado
@@ -83,12 +93,14 @@ def descifrar_camellia(datos_cifrados: bytes, password: bytes) -> bytes:
     iv = datos_cifrados[:CAMELLIA_IV_SIZE]
     ciphertext = datos_cifrados[CAMELLIA_IV_SIZE:]
 
-    cipher = Cipher(algorithms.Camellia(password), modes.CBC(iv))
-    decryptor = cipher.decryptor()
-    datos_padded = decryptor.update(ciphertext) + decryptor.finalize()
-
-    unpadder = PKCS7(CAMELLIA_BLOCK_SIZE_BITS).unpadder()
-    return unpadder.update(datos_padded) + unpadder.finalize()
+    cipher = Cipher(Camellia(password), modes.CBC(iv))
+    try:
+        decryptor = cipher.decryptor()
+        datos_padded = decryptor.update(ciphertext) + decryptor.finalize()
+        unpadder = PKCS7(CAMELLIA_BLOCK_SIZE_BITS).unpadder()
+        return unpadder.update(datos_padded) + unpadder.finalize()
+    except ValueError:
+        raise DescifradoError("No fue posible descifrar el contenido.") from None
 
 
 # ---------------------------------------------------------------------------
@@ -137,12 +149,15 @@ def cifrar_password_rsa(password: bytes, llave_publica_pem: bytes) -> bytes:
 
 def descifrar_password_rsa(password_cifrado: bytes, llave_privada_pem: bytes) -> bytes:
     """Descifra el password simétrico usando la llave privada RSA (OAEP + SHA-256)."""
-    private_key = serialization.load_pem_private_key(llave_privada_pem, password=None)
-    return private_key.decrypt(
-        password_cifrado,
-        asym_padding.OAEP(
-            mgf=asym_padding.MGF1(algorithm=hashes.SHA256()),
-            algorithm=hashes.SHA256(),
-            label=None,
-        ),
-    )
+    try:
+        private_key = serialization.load_pem_private_key(llave_privada_pem, password=None)
+        return private_key.decrypt(
+            password_cifrado,
+            asym_padding.OAEP(
+                mgf=asym_padding.MGF1(algorithm=hashes.SHA256()),
+                algorithm=hashes.SHA256(),
+                label=None,
+            ),
+        )
+    except ValueError:
+        raise DescifradoError("No fue posible descifrar el contenido.") from None
