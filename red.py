@@ -17,6 +17,7 @@ import struct
 import subprocess
 import uuid
 from typing import Any
+from pathlib import Path
 
 
 DEFAULT_PORT = 5050
@@ -39,8 +40,43 @@ def obtener_ip_local() -> str:
         return "127.0.0.1"
 
 
-def obtener_mac_local() -> str:
-    """Retorna la dirección MAC local formateada como XX:XX:XX:XX:XX:XX."""
+def obtener_mac_local(ip: str | None = None) -> str:
+    """Retorna la MAC del adaptador que tiene la IP local (no la de Bluetooth/VPN)."""
+    ip = ip or obtener_ip_local()
+    patron_ip = re.compile(rf"(?<![\d.]){re.escape(ip)}(?![\d.])")
+    sistema = platform.system().lower()
+
+    try:
+        if sistema == "windows":
+            salida = subprocess.check_output(
+                ["ipconfig", "/all"],
+                text=True, errors="ignore",
+                stderr=subprocess.DEVNULL, timeout=5,
+            )
+            mac_bloque = None
+            for linea in salida.splitlines():
+                if linea and not linea[0].isspace():
+                    mac_bloque = None  # nuevo adaptador
+                match = MAC_REGEX.search(linea)
+                if match:
+                    mac_bloque = _normalizar_mac(match.group(0))
+                elif mac_bloque and patron_ip.search(linea):
+                    return mac_bloque
+        else:
+            salida = subprocess.check_output(
+                ["ip", "-o", "-4", "addr", "show"],
+                text=True, stderr=subprocess.DEVNULL, timeout=5,
+            )
+            for linea in salida.splitlines():
+                partes = linea.split()
+                if len(partes) > 3 and patron_ip.search(linea):
+                    ruta = Path(f"/sys/class/net/{partes[1]}/address")
+                    if ruta.exists():
+                        return _normalizar_mac(ruta.read_text().strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    # Respaldo si no se pudo determinar
     mac_int = uuid.getnode()
     return ":".join(f"{(mac_int >> ele) & 0xFF:02X}" for ele in range(40, -1, -8))
 
