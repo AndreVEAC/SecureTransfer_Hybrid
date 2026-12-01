@@ -255,10 +255,13 @@ def main() -> None:
         while True:
             conn, addr = servidor.accept()
             with conn:
+                conn.settimeout(30)
                 try:
                     atender_cliente(conn, addr, llave_privada_pem, llave_publica_pem)
                 except (ConnectionError, ValueError, OSError) as exc:
                     print(f"[!] Error de comunicación con {addr[0]}: {exc}")
+                except Exception as exc:
+                    print(f"[!] Error inesperado con {addr[0]}: {exc}")
     except KeyboardInterrupt:
         print("\nReceptor detenido por el usuario.")
     finally:

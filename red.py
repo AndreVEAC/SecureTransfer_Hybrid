@@ -31,13 +31,34 @@ MAC_REGEX = re.compile(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}")
 # ---------------------------------------------------------------------------
 
 def obtener_ip_local() -> str:
-    """Obtiene la dirección IP local de la interfaz principal en la LAN."""
+    """Obtiene la IP local de la LAN, con o sin acceso a internet."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
             return s.getsockname()[0]
     except OSError:
-        return "127.0.0.1"
+        pass
+
+    # Sin ruta a internet (por ejemplo, cable directo): usar las IPs del equipo
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith(("127.", "169.254.")):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def _ejecutar(cmd: list[str], timeout: float = 3) -> str:
+    """Ejecuta un comando y devuelve su salida como texto, sin fallar por la codificación."""
+    try:
+        salida = subprocess.check_output(
+            cmd, stderr=subprocess.DEVNULL, timeout=timeout
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return salida.decode("utf-8", errors="ignore")
 
 
 def obtener_mac_local(ip: str | None = None) -> str:
@@ -48,11 +69,7 @@ def obtener_mac_local(ip: str | None = None) -> str:
 
     try:
         if sistema == "windows":
-            salida = subprocess.check_output(
-                ["ipconfig", "/all"],
-                text=True, errors="ignore",
-                stderr=subprocess.DEVNULL, timeout=5,
-            )
+            salida = _ejecutar(["ipconfig", "/all"], timeout=5)
             mac_bloque = None
             for linea in salida.splitlines():
                 if linea and not linea[0].isspace():
@@ -63,17 +80,14 @@ def obtener_mac_local(ip: str | None = None) -> str:
                 elif mac_bloque and patron_ip.search(linea):
                     return mac_bloque
         else:
-            salida = subprocess.check_output(
-                ["ip", "-o", "-4", "addr", "show"],
-                text=True, stderr=subprocess.DEVNULL, timeout=5,
-            )
+            salida = _ejecutar(["ip", "-o", "-4", "addr", "show"], timeout=5)
             for linea in salida.splitlines():
                 partes = linea.split()
                 if len(partes) > 3 and patron_ip.search(linea):
                     ruta = Path(f"/sys/class/net/{partes[1]}/address")
                     if ruta.exists():
                         return _normalizar_mac(ruta.read_text().strip())
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         pass
 
     # Respaldo si no se pudo determinar
@@ -85,8 +99,10 @@ def _normalizar_mac(mac: str) -> str:
     return mac.replace("-", ":").upper()
 
 
-def _buscar_mac_en_salida(salida: str, ip: str) -> str | None:
+def _buscar_mac_en_salida(salida: str | None, ip: str) -> str | None:
     """Busca la MAC de `ip` comparando la primera columna exacta."""
+    if not salida:
+        return None
     for linea in salida.splitlines():
         columnas = linea.split()
         if columnas and columnas[0] == ip:
@@ -139,32 +155,16 @@ def obtener_mac_remota(ip: str) -> str | None:
     sistema = platform.system().lower()
 
     if sistema == "windows":
-        try:
-            salida = subprocess.check_output(
-                ["arp", "-a", ip],
-                text=True,
-                stderr=subprocess.DEVNULL,
-                timeout=3,
-            )
+        salida = _ejecutar(["arp", "-a", ip])
+        mac = _buscar_mac_en_salida(salida, ip)
+        if mac:
+            return mac
+    else:
+        for cmd in (["ip", "neigh", "show", ip], ["arp", "-n", ip]):
+            salida = _ejecutar(cmd)
             mac = _buscar_mac_en_salida(salida, ip)
             if mac:
                 return mac
-        except (OSError, subprocess.SubprocessError):
-            pass
-    else:
-        for cmd in (["ip", "neigh", "show", ip], ["arp", "-n", ip]):
-            try:
-                salida = subprocess.check_output(
-                    cmd,
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                    timeout=3,
-                )
-                mac = _buscar_mac_en_salida(salida, ip)
-                if mac:
-                    return mac
-            except (OSError, subprocess.SubprocessError):
-                continue
 
         # Respaldo leyendo /proc/net/arp en Linux
         try:
